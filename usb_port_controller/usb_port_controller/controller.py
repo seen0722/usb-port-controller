@@ -96,6 +96,8 @@ class UsbPortController:
         self._timeout = timeout
         self._retries = retries
         self._conn: SerialConnection | None = None
+        # Shadow state: hardware defaults to all ports on after power-up
+        self._port_state: dict[int, bool] = {i: True for i in range(1, 7)}
 
     def connect(self) -> None:
         """Open serial connection. Raises ConnectionError on failure."""
@@ -106,6 +108,9 @@ class UsbPortController:
             retries=self._retries,
         )
         self._conn.open()
+        # Ensure all ports are on and shadow state is in sync
+        self._conn.send_command(0x02, bytearray([0x01]))
+        self._port_state = {i: True for i in range(1, 7)}
 
     def disconnect(self) -> None:
         """Close serial connection."""
@@ -139,22 +144,28 @@ class UsbPortController:
         self._validate_port(port)
         conn = self._require_connection()
         conn.send_command(0x01, bytearray([port, 0x01]))
+        self._port_state[port] = True
 
     def port_off(self, port: int) -> None:
         """Turn off a single port (1-6)."""
         self._validate_port(port)
         conn = self._require_connection()
         conn.send_command(0x01, bytearray([port, 0x00]))
+        self._port_state[port] = False
 
     def all_on(self) -> None:
         """Turn on all ports."""
         conn = self._require_connection()
         conn.send_command(0x02, bytearray([0x01]))
+        for i in self._port_state:
+            self._port_state[i] = True
 
     def all_off(self) -> None:
         """Turn off all ports."""
         conn = self._require_connection()
         conn.send_command(0x02, bytearray([0x00]))
+        for i in self._port_state:
+            self._port_state[i] = False
 
     def power_cycle(self, port: int, off_duration: float = 3.0) -> None:
         """Turn off a port, wait, then turn it back on."""
@@ -163,11 +174,13 @@ class UsbPortController:
         self.port_on(port)
 
     def get_status(self) -> dict[int, bool]:
-        """Get all port statuses. Returns {1: True/False, 2: ..., ..., 6: ...}."""
-        conn = self._require_connection()
-        result = conn.send_command(0x03, bytearray([0xFF]))
-        bitmask = result["data"][0]
-        return {i: bool((bitmask >> (i - 1)) & 0x01) for i in range(1, 7)}
+        """Get all port statuses from shadow state.
+
+        Returns software-tracked state rather than reading from firmware,
+        as the hardware status register has a known reporting bug after
+        single-port operations.
+        """
+        return dict(self._port_state)
 
     def get_device_info(self) -> dict:
         """Get device info: version, port_count, serial number."""

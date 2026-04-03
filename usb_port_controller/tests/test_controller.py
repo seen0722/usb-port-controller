@@ -83,23 +83,27 @@ class TestUsbPortControllerPorts:
         with pytest.raises(ConnectionError):
             ctrl.port_on(1)
 
-    def test_get_status(self, ctrl):
+    def test_get_status_returns_shadow_state(self, ctrl):
         c, mock_conn = ctrl
-        mock_conn.send_command.return_value = {
-            "cmd": 0x03, "status": 0x00,
-            "data": bytearray([0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        }
+        # After connect, all ports are on (shadow state)
         status = c.get_status()
         assert status == {1: True, 2: True, 3: True, 4: True, 5: True, 6: True}
 
-    def test_get_status_mixed(self, ctrl):
+    def test_get_status_tracks_changes(self, ctrl):
         c, mock_conn = ctrl
-        mock_conn.send_command.return_value = {
-            "cmd": 0x03, "status": 0x00,
-            "data": bytearray([0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        }
+        c.port_off(2)
+        c.port_off(4)
+        c.port_off(6)
         status = c.get_status()
         assert status == {1: True, 2: False, 3: True, 4: False, 5: True, 6: False}
+
+    def test_get_status_after_all_off(self, ctrl):
+        c, mock_conn = ctrl
+        c.all_off()
+        assert c.get_status() == {1: False, 2: False, 3: False, 4: False, 5: False, 6: False}
+        c.port_on(3)
+        assert c.get_status()[3] is True
+        assert c.get_status()[1] is False
 
 
 class TestFind:
@@ -128,12 +132,14 @@ class TestFind:
 
         mock_conn = MockConn.return_value
         mock_conn.is_open = True
-        # First port returns "UHB-01", second returns "UHB-07"
+        # Each connect() sends all_on first, then get_device_info reads version+serial
         mock_conn.send_command.side_effect = [
+            {"cmd": 0x02, "status": 0x00, "data": bytearray()},          # all_on (connect)
             {"cmd": 0x05, "status": 0x00, "data": bytearray([1, 0, 3])},  # version
-            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-01")},  # serial
+            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-01")},  # serial - no match
+            {"cmd": 0x02, "status": 0x00, "data": bytearray()},          # all_on (connect)
             {"cmd": 0x05, "status": 0x00, "data": bytearray([1, 0, 3])},  # version
-            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-07")},  # serial
+            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-07")},  # serial - match!
         ]
 
         ctrl = UsbPortController.find(serial="UHB-07")
@@ -156,6 +162,7 @@ class TestFind:
         mock_conn = MockConn.return_value
         mock_conn.is_open = True
         mock_conn.send_command.side_effect = [
+            {"cmd": 0x02, "status": 0x00, "data": bytearray()},          # all_on (connect)
             {"cmd": 0x05, "status": 0x00, "data": bytearray([1, 0, 3])},
             {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-01")},
         ]
@@ -186,6 +193,7 @@ class TestPowerCycle:
             c.connect()
             c.power_cycle(3, off_duration=5.0)
             calls = mock_conn.send_command.call_args_list
-            assert calls[0].args == (0x01, bytearray([0x03, 0x00]))  # off
-            assert calls[1].args == (0x01, bytearray([0x03, 0x01]))  # on
+            # calls[0] is all_on from connect(), calls[1] is port_off, calls[2] is port_on
+            assert calls[1].args == (0x01, bytearray([0x03, 0x00]))  # off
+            assert calls[2].args == (0x01, bytearray([0x03, 0x01]))  # on
             mock_time.sleep.assert_called_once_with(5.0)
