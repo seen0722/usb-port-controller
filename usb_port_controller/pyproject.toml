@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "usb-port-controller"
+version = "0.1.0"
+description = "Python API and CLI for serial USB hub port controller"
+requires-python = ">=3.8"
+dependencies = ["pyserial>=3.5"]
+
+[project.scripts]
+usb-port-controller = "usb_port_controller.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]

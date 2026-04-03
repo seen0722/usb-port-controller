@@ -1,0 +1,6 @@
+# 直接运行主程序
+python main.py
+
+# 或者创建可执行脚本
+chmod +x main.py
+./main.py
