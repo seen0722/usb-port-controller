@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch, call
 from usb_port_controller import UsbPortController, CommandError
 
 
@@ -100,6 +100,79 @@ class TestUsbPortControllerPorts:
         }
         status = c.get_status()
         assert status == {1: True, 2: False, 3: True, 4: False, 5: True, 6: False}
+
+
+class TestFind:
+    @patch("usb_port_controller.controller.list_serial_ports")
+    @patch("usb_port_controller.controller.SerialConnection")
+    def test_find_no_serial_uses_first_match(self, MockConn, mock_comports):
+        """find() without serial= returns first VID:PID match."""
+        port_info = MagicMock()
+        port_info.device = "/dev/ttyUSB0"
+        port_info.vid = 0x1A86
+        port_info.pid = 0x7523
+        mock_comports.return_value = [port_info]
+        MockConn.return_value.is_open = True
+
+        ctrl = UsbPortController.find()
+        assert ctrl._port == "/dev/ttyUSB0"
+        MockConn.return_value.open.assert_called_once()
+
+    @patch("usb_port_controller.controller.list_serial_ports")
+    @patch("usb_port_controller.controller.SerialConnection")
+    def test_find_by_serial(self, MockConn, mock_comports):
+        """find(serial=...) tries candidates until serial matches."""
+        port1 = MagicMock(device="/dev/ttyUSB0", vid=0x1A86, pid=0x7523)
+        port2 = MagicMock(device="/dev/ttyUSB1", vid=0x1A86, pid=0x7523)
+        mock_comports.return_value = [port1, port2]
+
+        mock_conn = MockConn.return_value
+        mock_conn.is_open = True
+        # First port returns "UHB-01", second returns "UHB-07"
+        mock_conn.send_command.side_effect = [
+            {"cmd": 0x05, "status": 0x00, "data": bytearray([1, 0, 3])},  # version
+            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-01")},  # serial
+            {"cmd": 0x05, "status": 0x00, "data": bytearray([1, 0, 3])},  # version
+            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-07")},  # serial
+        ]
+
+        ctrl = UsbPortController.find(serial="UHB-07")
+        assert ctrl._port == "/dev/ttyUSB1"
+
+    @patch("usb_port_controller.controller.list_serial_ports")
+    def test_find_no_devices(self, mock_comports):
+        """find() raises ConnectionError when no matching USB devices."""
+        mock_comports.return_value = []
+        with pytest.raises(ConnectionError, match="No USB serial device found"):
+            UsbPortController.find()
+
+    @patch("usb_port_controller.controller.list_serial_ports")
+    @patch("usb_port_controller.controller.SerialConnection")
+    def test_find_serial_not_found(self, MockConn, mock_comports):
+        """find(serial=...) raises ConnectionError when no match."""
+        port1 = MagicMock(device="/dev/ttyUSB0", vid=0x1A86, pid=0x7523)
+        mock_comports.return_value = [port1]
+
+        mock_conn = MockConn.return_value
+        mock_conn.is_open = True
+        mock_conn.send_command.side_effect = [
+            {"cmd": 0x05, "status": 0x00, "data": bytearray([1, 0, 3])},
+            {"cmd": 0x04, "status": 0x00, "data": bytearray(b"UHB-01")},
+        ]
+
+        with pytest.raises(ConnectionError, match="UHB-99"):
+            UsbPortController.find(serial="UHB-99")
+
+    @patch("usb_port_controller.controller.list_serial_ports")
+    @patch("usb_port_controller.controller.SerialConnection")
+    def test_find_custom_vid_pid(self, MockConn, mock_comports):
+        """find(vid=..., pid=...) filters by custom VID:PID."""
+        port1 = MagicMock(device="/dev/ttyUSB0", vid=0x1234, pid=0x5678)
+        mock_comports.return_value = [port1]
+        MockConn.return_value.is_open = True
+
+        ctrl = UsbPortController.find(vid=0x1234, pid=0x5678)
+        assert ctrl._port == "/dev/ttyUSB0"
 
 
 class TestPowerCycle:

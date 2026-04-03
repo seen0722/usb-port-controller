@@ -1,12 +1,23 @@
 import time
+from serial.tools.list_ports import comports as list_serial_ports
 from .serial_protocol import SerialConnection
+from .exceptions import CommandError
+
+
+# CH340 USB-to-serial chip (used by the USB hub controller)
+_DEFAULT_VID = 0x1A86
+_DEFAULT_PID = 0x7523
 
 
 class UsbPortController:
     """Programmatic API for serial USB hub port controller.
 
     Usage:
-        # Context manager
+        # Auto-discover by device serial number (recommended for automation)
+        with UsbPortController.find(serial="UHB-07") as ctrl:
+            ctrl.port_on(3)
+
+        # Context manager with explicit port
         with UsbPortController("/dev/cu.usbserial-111240") as ctrl:
             ctrl.port_on(3)
 
@@ -16,6 +27,68 @@ class UsbPortController:
         ctrl.port_on(3)
         ctrl.disconnect()
     """
+
+    @classmethod
+    def find(
+        cls,
+        serial: str | None = None,
+        vid: int | None = None,
+        pid: int | None = None,
+        **kwargs,
+    ) -> "UsbPortController":
+        """Auto-discover and connect to a USB hub controller.
+
+        Args:
+            serial: Device serial number (e.g., "UHB-07"). Connects to each
+                    candidate port and reads the device serial to match.
+            vid: USB vendor ID to filter by (default: 0x1A86 for CH340).
+            pid: USB product ID to filter by (default: 0x7523 for CH340).
+            **kwargs: Passed to UsbPortController.__init__ (baudrate, timeout, retries).
+
+        Returns:
+            A connected UsbPortController instance.
+
+        Raises:
+            ConnectionError: No matching device found.
+        """
+        filter_vid = vid if vid is not None else _DEFAULT_VID
+        filter_pid = pid if pid is not None else _DEFAULT_PID
+
+        candidates = [
+            p.device for p in list_serial_ports()
+            if p.vid == filter_vid and p.pid == filter_pid
+        ]
+
+        if not candidates:
+            raise ConnectionError(
+                f"No USB serial device found with VID:PID={filter_vid:04X}:{filter_pid:04X}"
+            )
+
+        # No serial specified — just use the first match
+        if serial is None:
+            ctrl = cls(candidates[0], **kwargs)
+            ctrl.connect()
+            return ctrl
+
+        # Try each candidate, read device serial to match
+        for port_path in candidates:
+            ctrl = cls(port_path, **kwargs)
+            try:
+                ctrl.connect()
+                info = ctrl.get_device_info()
+                if info.get("serial") == serial:
+                    return ctrl
+                ctrl.disconnect()
+            except (ConnectionError, CommandError):
+                try:
+                    ctrl.disconnect()
+                except Exception:
+                    pass
+
+        raise ConnectionError(
+            f"No USB hub controller with serial '{serial}' found "
+            f"(scanned {len(candidates)} port(s))"
+        )
 
     def __init__(self, port: str, baudrate: int = 115200, timeout: float = 1.0, retries: int = 3):
         self._port = port
