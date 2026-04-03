@@ -25,8 +25,9 @@ pip install -e ".[dev]"
 ```python
 from usb_port_controller import UsbPortController
 
-# Context manager (recommended) — auto connects/disconnects
-with UsbPortController("/dev/cu.usbserial-111240") as ctrl:
+# Auto-discover by device serial number (recommended for automation)
+# No need to know the serial port path — works regardless of which USB port you plug into
+with UsbPortController.find(serial="UHB-07") as ctrl:
     ctrl.port_on(3)                          # Turn on port 3
     ctrl.port_off(3)                         # Turn off port 3
     ctrl.power_cycle(3, off_duration=5.0)    # Off → wait 5s → on
@@ -39,14 +40,14 @@ with UsbPortController("/dev/cu.usbserial-111240") as ctrl:
 ```
 
 ```python
+# Explicit serial port path
+with UsbPortController("/dev/cu.usbserial-111240") as ctrl:
+    ctrl.port_on(1)
+
 # Manual lifecycle — for long-running processes
 ctrl = UsbPortController("/dev/cu.usbserial-111240")
 ctrl.connect()
-
 ctrl.port_on(1)
-ctrl.port_off(2)
-print(ctrl.get_status())
-
 ctrl.disconnect()
 ```
 
@@ -92,11 +93,26 @@ USB端口控制器 - 命令行交互模式
 | `timeout` | `float` | `1.0` | Serial read timeout in seconds |
 | `retries` | `int` | `3` | Number of retry attempts per command |
 
+### `UsbPortController.find(serial=None, vid=None, pid=None)`
+
+Auto-discover and connect to a USB hub controller. Scans USB serial ports by VID:PID (default: CH340 `1A86:7523`), then optionally matches by device serial number.
+
+```python
+# Find by device serial number — plug into any USB port, always works
+ctrl = UsbPortController.find(serial="UHB-07")
+
+# Find first CH340 device (when only one controller is connected)
+ctrl = UsbPortController.find()
+
+# Find by custom VID:PID
+ctrl = UsbPortController.find(vid=0x1234, pid=0x5678)
+```
+
 ### Methods
 
 | Method | Description |
 |--------|-------------|
-| `connect()` | Open serial connection. Raises `ConnectionError` on failure |
+| `connect()` | Open serial connection and turn on all ports. Raises `ConnectionError` on failure |
 | `disconnect()` | Close serial connection |
 | `is_connected` | Property: `True` if connected |
 | `port_on(port)` | Turn on a single port (1-6) |
@@ -104,9 +120,11 @@ USB端口控制器 - 命令行交互模式
 | `all_on()` | Turn on all ports |
 | `all_off()` | Turn off all ports |
 | `power_cycle(port, off_duration=3.0)` | Turn off, wait, turn on |
-| `get_status()` | Returns `dict[int, bool]` — `{1: True, 2: False, ...}` |
+| `get_status()` | Returns `dict[int, bool]` — `{1: True, 2: False, ...}` (software-tracked) |
 | `get_device_info()` | Returns `dict` — `{"version": "v1.2", "port_count": 6, "serial": "SN123"}` |
 | `set_serial_number(serial)` | Set device serial (max 16 ASCII chars) |
+
+> **Note:** `get_status()` returns software-tracked state. On `connect()`, all ports are turned on to establish a known initial state. Each `port_on()`/`port_off()`/`all_on()`/`all_off()` updates the tracked state. This works around a firmware bug where the hardware status register reports incorrect values after single-port operations.
 
 ### Exceptions
 
